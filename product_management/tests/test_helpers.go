@@ -191,7 +191,7 @@ func (th *TestHelper) CreateTestCategory(t *testing.T, name, description string,
 	category := &entity.Category{
 		Name:        name,
 		Description: description,
-		ParentID:    parentIDValue,
+		ParentID:    &parentIDValue,
 		IsActive:    true,
 		BaseEntity: commonEntity.BaseEntity{
 			CreatedAt: time.Now(),

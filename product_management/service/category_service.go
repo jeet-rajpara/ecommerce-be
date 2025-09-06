@@ -36,10 +36,7 @@ func NewCategoryService(categoryRepo repositories.CategoryRepository) CategorySe
 // CreateCategory creates a new category
 func (s *CategoryServiceImpl) CreateCategory(req model.CategoryCreateRequest) (*model.CategoryResponse, error) {
 	// Check if category with same name exists in the same parent
-	var parentID uint
-	if req.ParentID != nil {
-		parentID = *req.ParentID
-	}
+	var parentID *uint = req.ParentID
 
 	existingCategory, err := s.categoryRepo.FindByNameAndParent(req.Name, req.ParentID)
 	if err != nil {
@@ -50,12 +47,10 @@ func (s *CategoryServiceImpl) CreateCategory(req model.CategoryCreateRequest) (*
 	}
 
 	// Validate parent category if provided
-	if req.ParentID != nil {
-		parentCategory, err := s.categoryRepo.FindByID(*req.ParentID)
+	if parentID != nil {
+		// Check if parent exists and is active
+		err := s.categoryRepo.Exists(*parentID)
 		if err != nil {
-			return nil, err
-		}
-		if parentCategory == nil {
 			return nil, errors.New(utils.INVALID_PARENT_CATEGORY_MSG)
 		}
 	}
@@ -121,9 +116,9 @@ func (s *CategoryServiceImpl) UpdateCategory(id uint, req model.CategoryUpdateRe
 	// Update category fields
 	category.Name = req.Name
 	if req.ParentID != nil {
-		category.ParentID = *req.ParentID
+		category.ParentID = req.ParentID
 	} else {
-		category.ParentID = 0
+		category.ParentID = nil
 	}
 	category.Description = req.Description
 	category.IsActive = req.IsActive
@@ -179,15 +174,15 @@ func (s *CategoryServiceImpl) GetAllCategories() (*model.CategoriesResponse, err
 		categoryResponse := utils.ConvertCategoryToHierarchyResponse(&category)
 		categoryMap[category.ID] = categoryResponse
 
-		if category.ParentID == 0 {
+		if category.ParentID == nil {
 			rootCategories = append(rootCategories, categoryResponse)
 		}
 	}
 
 	// Build parent-child relationships
 	for _, category := range categories {
-		if category.ParentID != 0 {
-			if parent, exists := categoryMap[category.ParentID]; exists {
+		if category.ParentID != nil {
+			if parent, exists := categoryMap[*category.ParentID]; exists {
 				child := categoryMap[category.ID]
 				parent.Children = append(parent.Children, *child)
 			}

@@ -46,7 +46,12 @@ func (r *CategoryRepositoryImpl) Update(category *entity.Category) error {
 // FindByID finds a category by ID with eager loading
 func (r *CategoryRepositoryImpl) FindByID(id uint) (*entity.Category, error) {
 	var category entity.Category
-	result := r.db.Preload("Parent").Preload("Children").Where("id = ? AND is_active = true", id).First(&category)
+	// Only find active categories and their active relationships
+	result := r.db.Preload("Parent", "is_active = ?", true).
+		Preload("Children", "is_active = ?", true).
+		Where("id = ? AND is_active = true", id).
+		First(&category)
+
 	if result.Error != nil {
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
 			return nil, errors.New(utils.CATEGORY_NOT_FOUND_MSG)
