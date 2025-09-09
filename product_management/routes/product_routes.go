@@ -20,8 +20,9 @@ func NewProductModule() *ProductModule {
 	categoryRepo := repositories.NewCategoryRepository(common.GetDB())
 	attributeRepo := repositories.NewAttributeDefinitionRepository(common.GetDB())
 	productRepo := repositories.NewProductRepository(common.GetDB())
+	productAttributeRepo := repositories.NewProductAttributeRepository(common.GetDB())
 
-	productService := service.NewProductService(productRepo, categoryRepo, attributeRepo)
+	productService := service.NewProductService(productRepo, categoryRepo, attributeRepo, productAttributeRepo)
 
 	return &ProductModule{
 		productHandler: handlers.NewProductHandler(productService),

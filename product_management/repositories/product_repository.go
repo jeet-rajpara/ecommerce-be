@@ -11,6 +11,8 @@ import (
 
 // ProductRepository defines the interface for product-related database operations
 type ProductRepository interface {
+	// DB returns the underlying database connection for transaction support
+	DB() *gorm.DB
 	Create(product *entity.Product) error
 	Update(product *entity.Product) error
 	FindByID(id uint) (*entity.Product, error)
@@ -25,6 +27,11 @@ type ProductRepository interface {
 // ProductRepositoryImpl implements the ProductRepository interface
 type ProductRepositoryImpl struct {
 	db *gorm.DB
+}
+
+// DB returns the underlying database connection for transaction support
+func (r *ProductRepositoryImpl) DB() *gorm.DB {
+	return r.db
 }
 
 // NewProductRepository creates a new instance of ProductRepository

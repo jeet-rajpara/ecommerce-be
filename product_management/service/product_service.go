@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"time"
 
@@ -10,6 +11,8 @@ import (
 	"ecommerce-be/product_management/model"
 	"ecommerce-be/product_management/repositories"
 	"ecommerce-be/product_management/utils"
+
+	"gorm.io/gorm"
 )
 
 // ProductService defines the interface for product-related business logic
@@ -27,9 +30,10 @@ type ProductService interface {
 
 // ProductServiceImpl implements the ProductService interface
 type ProductServiceImpl struct {
-	productRepo   repositories.ProductRepository
-	categoryRepo  repositories.CategoryRepository
-	attributeRepo repositories.AttributeDefinitionRepository
+	productRepo          repositories.ProductRepository
+	categoryRepo         repositories.CategoryRepository
+	attributeRepo        repositories.AttributeDefinitionRepository
+	productAttributeRepo repositories.ProductAttributeRepository
 }
 
 // NewProductService creates a new instance of ProductService
@@ -37,11 +41,13 @@ func NewProductService(
 	productRepo repositories.ProductRepository,
 	categoryRepo repositories.CategoryRepository,
 	attributeRepo repositories.AttributeDefinitionRepository,
+	productAttributeRepo repositories.ProductAttributeRepository,
 ) ProductService {
 	return &ProductServiceImpl{
-		productRepo:   productRepo,
-		categoryRepo:  categoryRepo,
-		attributeRepo: attributeRepo,
+		productRepo:          productRepo,
+		categoryRepo:         categoryRepo,
+		attributeRepo:        attributeRepo,
+		productAttributeRepo: productAttributeRepo,
 	}
 }
 
@@ -50,7 +56,7 @@ func (s *ProductServiceImpl) CreateProduct(req model.ProductCreateRequest) (*mod
 	// Check if product with same SKU already exists
 	existingProduct, err := s.productRepo.FindBySKU(req.SKU)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("error checking for existing product: %v", err)
 	}
 	if existingProduct != nil {
 		return nil, errors.New(utils.PRODUCT_EXISTS_MSG)
@@ -59,22 +65,32 @@ func (s *ProductServiceImpl) CreateProduct(req model.ProductCreateRequest) (*mod
 	// Validate category exists
 	category, err := s.categoryRepo.FindByID(req.CategoryID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("error finding category: %v", err)
 	}
 	if category == nil {
 		return nil, errors.New(utils.PRODUCT_CATEGORY_INVALID_MSG)
 	}
 
+	// Log category validation
+	fmt.Printf("[DEBUG] Validating attributes for category ID: %d\n", req.CategoryID)
+
 	// Validate attributes based on category configuration
 	if err := s.validateProductAttributes(req.CategoryID, req.Attributes); err != nil {
-		return nil, err
+		fmt.Printf("[ERROR] Attribute validation failed: %v\n", err)
+		return nil, fmt.Errorf("attribute validation failed: %v", err)
 	}
+
+	// Log attribute validation success
+	fmt.Printf("[DEBUG] Validated %d attributes for product\n", len(req.Attributes))
 
 	// Set default currency if not provided
 	currency := req.Currency
 	if currency == "" {
 		currency = "USD"
 	}
+
+	// Log product creation
+	fmt.Printf("[DEBUG] Creating product with SKU: %s, CategoryID: %d\n", req.SKU, req.CategoryID)
 
 	// Create product entity
 	product := &entity.Product{
@@ -98,15 +114,103 @@ func (s *ProductServiceImpl) CreateProduct(req model.ProductCreateRequest) (*mod
 		},
 	}
 
-	// Save product to database
-	if err := s.productRepo.Create(product); err != nil {
+	// Start a transaction using the product repository's DB connection
+	// Note: This assumes the product repository has access to the DB instance
+	db := s.productRepo.(interface{ DB() *gorm.DB }).DB()
+	tx := db.Begin()
+	defer func() {
+		if r := recover(); r != nil {
+			tx.Rollback()
+		}
+	}()
+
+	// Save the product within the transaction
+	if err := tx.Create(product).Error; err != nil {
+		tx.Rollback()
 		return nil, err
 	}
 
-	// Build response using converter
-	productResponse := utils.ConvertProductToResponse(product)
-	// Ensure category info is set
-	productResponse.Category = model.CategoryInfo{ID: category.ID, Name: category.Name}
+	fmt.Printf("[DEBUG] Successfully created product with ID: %d\n", product.ID)
+
+	// Save product attributes
+	if len(req.Attributes) > 0 {
+		fmt.Printf("[DEBUG] Processing %d product attributes for product ID: %d\n", len(req.Attributes), product.ID)
+
+		attributes := make([]*entity.ProductAttribute, 0, len(req.Attributes))
+		for i, attr := range req.Attributes {
+			// Log attribute being processed
+			fmt.Printf("[DEBUG] Processing attribute %d: Key=%s, Value=%s\n", i+1, attr.Key, attr.Value)
+
+			// Find attribute definition
+			attrDef, err := s.attributeRepo.FindByKey(attr.Key)
+			if err != nil {
+				errMsg := fmt.Sprintf("error finding attribute definition for key '%s': %v", attr.Key, err)
+				fmt.Printf("[ERROR] %s\n", errMsg)
+				return nil, errors.New(errMsg)
+			}
+
+			if attrDef == nil {
+				errMsg := fmt.Sprintf("attribute definition not found for key: %s", attr.Key)
+				fmt.Printf("[ERROR] %s\n", errMsg)
+				return nil, errors.New(errMsg)
+			}
+
+			fmt.Printf("[DEBUG] Found attribute definition - ID: %d, Key: %s, DataType: %s\n",
+				attrDef.ID, attrDef.Key, attrDef.DataType)
+
+			attributes = append(attributes, &entity.ProductAttribute{
+				ProductID:            product.ID,
+				AttributeDefinitionID: attrDef.ID,
+				Key:                  attr.Key,
+				Value:                attr.Value,
+			})
+		}
+
+		fmt.Printf("[DEBUG] Attempting to save %d product attributes...\n", len(attributes))
+
+		if err := s.productAttributeRepo.CreateBatch(attributes); err != nil {
+			errMsg := fmt.Sprintf("failed to save product attributes: %v", err)
+			fmt.Printf("[ERROR] %s\n", errMsg)
+			return nil, errors.New(errMsg)
+		}
+
+		fmt.Printf("[DEBUG] Successfully saved %d product attributes\n", len(attributes))
+	} else {
+		fmt.Println("[WARN] No attributes provided for the product")
+	}
+
+	// Commit the transaction
+	if err := tx.Commit().Error; err != nil {
+		return nil, err
+	}
+
+	// Convert to response model
+	productResponse := &model.ProductResponse{
+		ID:             product.ID,
+		Name:           product.Name,
+		CategoryID:     product.CategoryID,
+		Brand:          product.Brand,
+		SKU:            product.SKU,
+		Price:          product.Price,
+		Currency:       product.Currency,
+		ShortDescription: product.ShortDescription,
+		LongDescription:  product.LongDescription,
+		Images:         product.Images,
+		InStock:        product.InStock,
+		IsPopular:      product.IsPopular,
+		Discount:       product.Discount,
+		Tags:           product.Tags,
+		CreatedAt:      product.CreatedAt.Format(time.RFC3339),
+		UpdatedAt:      product.UpdatedAt.Format(time.RFC3339),
+		Attributes:     make(map[string]string),
+	}
+
+	// Add category info
+	productResponse.Category = model.CategoryInfo{
+		ID:   category.ID,
+		Name: category.Name,
+	}
+
 	// Add attributes to response
 	for _, attr := range req.Attributes {
 		productResponse.Attributes[attr.Key] = attr.Value
